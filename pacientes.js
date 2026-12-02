@@ -155,6 +155,8 @@ let ULTIMO_GUARDADO_ID = null;
 let CRUCE = null;            // resultado del ultimo cruce; null = hay que recalcularlo
 let MES_VISTA = '';          // "2026-11" o "" = todos los meses
 let OPCIONES = new Map();    // col -> valores ya usados, de mas a menos frecuente
+let REVISADOS = new Map();   // id ('pac:...' o 'rel:...') -> {id, motivo}: sacados a mano de las listas de revision
+let REVISADOS_OK = true;     // false si la tabla fp_revisados aun no existe (falta correr setup_revisados.sql)
 
 function limpiarTexto(v) {
   const t = String(v ?? '').replace(/\s+/g, ' ').trim().toUpperCase();
@@ -201,9 +203,14 @@ async function enParalelo(items, limite, fn) {
 }
 
 async function cargarPacientes() {
-  const [pacs, rels] = await Promise.all([sbGetAll('fp_pacientes'), sbGetAll('fp_relaciones')]);
+  // Si fp_revisados no existe todavia, la app funciona igual pero sin el boton "Revisado".
+  const [pacs, rels, revs] = await Promise.all([
+    sbGetAll('fp_pacientes'), sbGetAll('fp_relaciones'), sbGetAll('fp_revisados').catch(() => null),
+  ]);
   PACIENTES = new Map(pacs.map(p => [p.id, p]));
   RELACIONES = new Map(rels.map(r => [r.id, r]));
+  REVISADOS_OK = revs !== null;
+  REVISADOS = new Map((revs || []).map(r => [r.id, r]));
   CRUCE = null;
 }
 
@@ -834,7 +841,8 @@ function renderPacientes() {
   const estados = delMes.map(estadoDe);
   const reportados = estados.filter(st => st === 'pagado' || st === 'enrelacion').length;
   const pagados = estados.filter(st => st === 'pagado').length;
-  const alertas = [...PACIENTES.values()].filter(p => estadoDe(p) === 'sinrelacion').length;
+  const alertas = [...PACIENTES.values()]
+    .filter(p => estadoDe(p) === 'sinrelacion' && !REVISADOS.has(claveRevisadoPaciente(p))).length;
   document.getElementById('pacTiles').innerHTML = `
     <div class="tile"><div class="label">Pacientes ${mes ? 'del mes' : '(todos)'}</div><div class="value">${delMes.length}</div></div>
     <div class="tile"><div class="label">Reportados por la clínica</div><div class="value">${reportados}</div></div>
@@ -870,13 +878,68 @@ function renderPacientes() {
 function renderRevisionPacientes() {
   const { sinPaciente } = cruzarRelaciones();
   const sinRel = pacientesOrdenados().filter(p => estadoPaciente(p) === 'sinrelacion');
-  document.getElementById('pacSinRelacion').innerHTML = sinRel.length
-    ? sinRel.slice(0, 200).map(p => `<li><b>${fechaCorta(p.fecha)}</b> ${esc(p.nombre)} ${esc(p.apellidos || '')} — ${esc(p.empresa || '')}</li>`).join('')
-    : '<li>Todos los pacientes con más de ' + DIAS_ALERTA_SIN_RELACION + ' días aparecen en alguna relación.</li>';
-  document.getElementById('pacSinDigitar').innerHTML = sinPaciente.length
-    ? sinPaciente.slice(0, 200).map(r => `<li><b>${esc(fechaCorta(r.fila.fechaCirugia))}</b> ${esc(r.fila.paciente)} — ${esc(r.fila.aseguradora)} <span class="mono">(${esc(nombreFactura(r.factura))})</span></li>`).join('')
-    : '<li>Ninguno.</li>';
+  renderListaRevision('pacSinRelacion', sinRel, {
+    clave: claveRevisadoPaciente,
+    texto: p => `<b>${fechaCorta(p.fecha)}</b> ${esc(p.nombre)} ${esc(p.apellidos || '')} — ${esc(p.empresa || '')}`,
+    vacio: `Todos los pacientes con más de ${DIAS_ALERTA_SIN_RELACION} días aparecen en alguna relación o ya fueron revisados.`,
+  });
+  renderListaRevision('pacSinDigitar', sinPaciente, {
+    clave: claveRevisadoFila,
+    texto: r => `<b>${esc(fechaCorta(r.fila.fechaCirugia))}</b> ${esc(r.fila.paciente)} — ${esc(r.fila.aseguradora)} <span class="mono">(${esc(nombreFactura(r.factura))})</span>`,
+    vacio: 'Ninguno pendiente.',
+  });
   renderComparar();   // pestaña Comparar (comparar.js)
+}
+
+// ===================== REVISADOS (depuracion manual de las dos listas) =====================
+function claveRevisadoPaciente(p) {
+  return 'pac:' + p.id;
+}
+// Sin el numero de factura: la relacion puede pasar de "SIN-2026-11" a "JMA623" y el revisado debe seguir valiendo.
+function claveRevisadoFila(atencion) {
+  return `rel:${atencion.fila.admision}|${normNombre(atencion.fila.paciente)}`;
+}
+
+// Pinta los pendientes con su boton "Revisado" y, plegados debajo, los ya revisados con "Deshacer".
+function renderListaRevision(idLista, items, { clave, texto, vacio }) {
+  const pendientes = items.filter(it => !REVISADOS.has(clave(it)));
+  const revisados = items.filter(it => REVISADOS.has(clave(it)));
+  document.getElementById(idLista).innerHTML = pendientes.length
+    ? pendientes.slice(0, 200).map(it => `<li class="rev-item"><span>${texto(it)}</span>` +
+      (REVISADOS_OK ? `<button class="btn rev-btn" type="button" data-revisar="${esc(clave(it))}">Revisado</button>` : '') + '</li>').join('')
+    : `<li>${vacio}</li>`;
+
+  const caja = document.getElementById(idLista + 'Revisados');
+  caja.hidden = !revisados.length;
+  caja.querySelector('summary').textContent = `Ver revisados (${revisados.length})`;
+  caja.querySelector('ul').innerHTML = revisados.map(it => {
+    const { motivo } = REVISADOS.get(clave(it));
+    return `<li class="rev-item"><span>${texto(it)}${motivo ? `<span class="rev-motivo">Motivo: ${esc(motivo)}</span>` : ''}</span>` +
+      `<button class="btn rev-btn" type="button" data-deshacer="${esc(clave(it))}">Deshacer</button></li>`;
+  }).join('');
+}
+
+async function marcarRevisado(id) {
+  const motivo = prompt('¿Por qué se saca de la lista? (opcional)\nEj.: cortesía, no lo atendió el doctor, duplicado');
+  if (motivo === null) return;   // cancelo
+  try {
+    const row = { id, motivo: limpiarTexto(motivo) };
+    await sbUpsert('fp_revisados', row);
+    REVISADOS.set(id, row);
+    renderPacientes();
+  } catch (err) {
+    alert('No se pudo marcar como revisado: ' + err.message);
+  }
+}
+
+async function quitarRevisado(id) {
+  try {
+    await sbRequest('DELETE', `fp_revisados?id=eq.${encodeURIComponent(id)}`);
+    REVISADOS.delete(id);
+    renderPacientes();
+  } catch (err) {
+    alert('No se pudo deshacer: ' + err.message);
+  }
 }
 
 // ===================== EXPORTAR =====================
@@ -997,6 +1060,12 @@ document.getElementById('pacMesSig').addEventListener('click', () => cambiarMes(
 document.getElementById('pacVerTodos').addEventListener('click', verTodosLosMeses);
 ['pacQ', 'pacEstado'].forEach(id => document.getElementById(id).addEventListener('input', renderPacientes));
 document.getElementById('pacExport').addEventListener('click', exportarPacientes);
+document.getElementById('pacRevision').addEventListener('click', e => {
+  const btn = e.target.closest('button[data-revisar], button[data-deshacer]');
+  if (!btn) return;
+  if (btn.dataset.revisar) marcarRevisado(btn.dataset.revisar);
+  else quitarRevisado(btn.dataset.deshacer);
+});
 document.getElementById('pacImport').addEventListener('click', () => document.getElementById('pacImportFile').click());
 document.getElementById('pacImportFile').addEventListener('change', async e => {
   const f = e.target.files[0];

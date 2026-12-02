@@ -118,6 +118,12 @@
   .panel li{font-size:14.5px; padding:9px 10px; border-radius:8px; line-height:1.45}
   .panel.critical li{background:var(--critical-tint)}
   .panel.neutral li{background:var(--line-soft)}
+  .panel li.rev-item{display:flex; align-items:center; justify-content:space-between; gap:10px}
+  .rev-btn{flex:none; padding:6px 14px; min-height:44px; font-size:15px}
+  .rev-motivo{display:block; font-size:13.5px; color:var(--ink-soft); font-style:italic}
+  .rev-revisados{margin-top:12px}
+  .rev-revisados summary{cursor:pointer; font-weight:600; color:var(--navy); font-size:15px; padding:8px 0}
+  .rev-revisados li{opacity:.75}
 
   /* ---------- Login ---------- */
   .login{min-height:100vh; display:grid; place-items:center; padding:24px 16px; background:var(--navy-deep)}
@@ -368,16 +374,18 @@
     <div id="pacRows"></div>
   </div>
 
-  <div class="panels">
+  <div class="panels" id="pacRevision">
     <div class="panel critical">
       <h3>No aparecen en ninguna relación</h3>
-      <div class="sub">Pacientes con más de 45 días que la clínica no ha relacionado</div>
+      <div class="sub">Pacientes con más de 45 días que la clínica no ha relacionado. Toca «Revisado» para sacarlo de la lista.</div>
       <ul id="pacSinRelacion"></ul>
+      <details class="rev-revisados" id="pacSinRelacionRevisados" hidden><summary></summary><ul></ul></details>
     </div>
     <div class="panel neutral">
       <h3>En relación pero no digitados</h3>
-      <div class="sub">Pacientes que la clínica relacionó y no están registrados aquí</div>
+      <div class="sub">Pacientes que la clínica relacionó y no están registrados aquí. Toca «Revisado» para sacarlo de la lista.</div>
       <ul id="pacSinDigitar"></ul>
+      <details class="rev-revisados" id="pacSinDigitarRevisados" hidden><summary></summary><ul></ul></details>
     </div>
   </div>
 </section>
