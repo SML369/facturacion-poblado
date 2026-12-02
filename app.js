@@ -526,6 +526,11 @@ async function handleFiles(fileList) {
     }
   }
   fileInput.value = '';
+  try {
+    if (await vincularRelacionesSinFactura()) hayRelacionNueva = true;
+  } catch (e) {
+    logLine('err', `No se pudo ligar una relación a su factura (${e.message}).`, '');
+  }
   // El cruce con los pacientes se rehace una sola vez, al final de la tanda.
   if (hayRelacionNueva) await sincronizarCruce();
 }

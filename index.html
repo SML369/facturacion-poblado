@@ -204,6 +204,13 @@
   .pill.reciente{background:var(--navy-tint); color:var(--navy)}
   .pill.estado-pac{white-space:normal; font-size:14px}
   .empty-list{padding:24px; text-align:center; color:var(--ink-soft)}
+  .comparar-head{display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px; margin-bottom:10px}
+  .comparar-head h2{margin:0}
+  .comparar-resumen{font-size:15.5px; color:var(--ink-soft)}
+  .comparar .panels{margin-top:16px}
+  .comparar-ligar{display:flex; flex-wrap:wrap; align-items:center; gap:10px; margin-top:12px; padding:12px; border-radius:10px; background:var(--terracotta-tint)}
+  .comparar-ligar span{flex:1 1 100%; font-size:15px; color:var(--ink)}
+  .comparar .panel{box-shadow:none}
 
   @media (max-width:760px){
     .wrap{padding:0 16px 48px} .masthead{padding:24px 16px 20px}
@@ -318,6 +325,31 @@
   <div class="table-card">
     <div class="prow prow-head"><div>Fecha</div><div>Paciente</div><div>Aseguradora</div><div class="num">UVR</div><div class="num">Valor</div><div>Estado</div><div></div></div>
     <div id="pacRows"></div>
+  </div>
+
+  <div class="card comparar" id="pacComparar" hidden>
+    <div class="comparar-head">
+      <h2>Relación vs. pacientes digitados</h2>
+      <select id="pacCompararRel" aria-label="Relación a comparar"></select>
+    </div>
+    <div class="comparar-resumen" id="pacCompararResumen"></div>
+    <div class="comparar-ligar" id="pacLigar" hidden>
+      <span>Esta relación aún no tiene factura. Cuando ya esté cuadrada y facturada:</span>
+      <select id="pacLigarFactura" aria-label="Factura JMA a ligar"></select>
+      <button class="btn" type="button" id="pacLigarBtn">Ligar a factura</button>
+    </div>
+    <div class="panels">
+      <div class="panel critical">
+        <h3>Faltan en la relación</h3>
+        <div class="sub">Digitados en el periodo que la clínica no incluyó en esta relación</div>
+        <ul id="pacFaltan"></ul>
+      </div>
+      <div class="panel neutral">
+        <h3>De más en la relación</h3>
+        <div class="sub">Están en la relación pero no fueron digitados</div>
+        <ul id="pacSobran"></ul>
+      </div>
+    </div>
   </div>
 
   <div class="panels">

@@ -105,6 +105,25 @@ function identificarFacturaRelacion(rel, facturas) {
 function filasPagadas(rel) {
   return rel.filas.filter(f => f.fechaPago).length;
 }
+
+// Una relacion que aun no tiene factura JMA cargada se guarda con un id provisional
+// por mes ("SIN-2026-11"), para poder compararla con los pacientes digitados.
+const PREFIJO_SIN_FACTURA = 'SIN-';
+function periodoRelacion(rel) {
+  const [desde, hasta] = (String(rel.periodo || '').match(/\d{2}\/\d{2}\/\d{4}/g) || []).map(fechaDMYaISO);
+  return { desde, hasta: hasta || desde };
+}
+function idProvisionalRelacion(rel) {
+  const { hasta } = periodoRelacion(rel);
+  return hasta ? PREFIJO_SIN_FACTURA + hasta.slice(0, 7) : null;
+}
+function esSinFactura(id) {
+  return String(id || '').startsWith(PREFIJO_SIN_FACTURA);
+}
+// Texto para mostrar el id de una relacion: "JMA615" o "relación de Noviembre 2026 (sin factura)".
+function nombreFactura(id) {
+  return esSinFactura(id) ? `relación de ${nombreMes(id.slice(PREFIJO_SIN_FACTURA.length))} (sin factura)` : id;
+}
 // ===================== FIN PARSEO DE RELACIONES =====================
 
 // ===================== CAMPOS DEL PACIENTE =====================
@@ -203,21 +222,29 @@ async function procesarRelacion(file) {
 }
 
 async function guardarRelacion(rel) {
-  const factura = identificarFacturaRelacion(rel, FACTURAS);
+  // Si ya se ligo a mano una relacion del mismo periodo (aunque los totales no coincidan), va a esa factura.
+  const factura = identificarFacturaRelacion(rel, FACTURAS) || relacionLigadaDelPeriodo(rel) || idProvisionalRelacion(rel);
   if (!factura) {
-    logLine('err', `Relación de pacientes (${rel.periodo}): no se pudo saber a qué factura JMA corresponde.`, rel.archivo);
+    logLine('err', `Relación de pacientes (${rel.periodo}): no se pudo leer el periodo ni saber a qué factura JMA corresponde.`, rel.archivo);
     return false;
   }
   const previa = RELACIONES.get(factura);
-  if (previa) {
+  if (previa && esSinFactura(factura)) {
+    // Sin factura la relacion aun se esta revisando y sus abonos son 0: no sirven para saber
+    // cual version es la vigente. Se muestran los cambios y decide el usuario.
+    if (!confirmarReemplazoRelacion(previa, rel)) {
+      logLine('dup', `Relación ${nombreFactura(factura)}: se conservó la versión anterior (${previa.archivo}).`, rel.archivo);
+      return false;
+    }
+  } else if (previa) {
     const nuevaPagadas = filasPagadas(rel);
     const previaPagadas = (previa.filas || []).filter(f => f.fechaPago).length;
     if (rel.abonos < previa.abonos || (rel.abonos === previa.abonos && nuevaPagadas < previaPagadas)) {
-      logLine('dup', `Relación ${factura}: versión anterior (abonos ${cop(rel.abonos)}); se conserva la de ${cop(previa.abonos)}.`, rel.archivo);
+      logLine('dup', `Relación ${nombreFactura(factura)}: versión anterior (abonos ${cop(rel.abonos)}); se conserva la de ${cop(previa.abonos)}.`, rel.archivo);
       return false;
     }
     if (rel.abonos === previa.abonos && nuevaPagadas === previaPagadas) {
-      logLine('dup', `Relación ${factura} ya estaba registrada con los mismos abonos — no se duplicó.`, rel.archivo);
+      logLine('dup', `Relación ${nombreFactura(factura)} ya estaba registrada con los mismos abonos — no se duplicó.`, rel.archivo);
       return false;
     }
   }
@@ -229,8 +256,103 @@ async function guardarRelacion(rel) {
   await sbUpsert('fp_relaciones', row);
   RELACIONES.set(factura, row);
   CRUCE = null;
-  logLine('ok', `Relación ${factura} (${rel.periodo}) guardada: ${rel.filas.length} pacientes, ${filasPagadas(rel)} con pago.`, rel.archivo);
+  if (esSinFactura(factura)) {
+    logLine('ok', `Relación (${rel.periodo}) guardada sin factura JMA: ninguna factura cargada suma ${cop(rel.liquidacion)}. ` +
+      `${rel.filas.length} filas. La comparación con los pacientes digitados está en la pestaña Pacientes.`, rel.archivo);
+  } else {
+    logLine('ok', `Relación ${factura} (${rel.periodo}) guardada: ${rel.filas.length} pacientes, ${filasPagadas(rel)} con pago.`, rel.archivo);
+    await borrarRelacionProvisional(rel);
+  }
   return true;
+}
+
+function relacionLigadaDelPeriodo(rel) {
+  for (const [id, r] of RELACIONES) {
+    if (!esSinFactura(id) && r.periodo === rel.periodo) return id;
+  }
+  return null;
+}
+
+// Pacientes que estan en una version y no en la otra (por admision y nombre).
+function diferenciasRelacion(previa, nueva) {
+  const clave = f => `${f.admision}|${normNombre(f.paciente)}`;
+  const clavesPrevia = new Set((previa.filas || []).map(clave));
+  const clavesNueva = new Set(nueva.filas.map(clave));
+  return {
+    agregados: nueva.filas.filter(f => !clavesPrevia.has(clave(f))),
+    quitados: (previa.filas || []).filter(f => !clavesNueva.has(clave(f))),
+  };
+}
+
+// true = reemplazar la version guardada por la nueva. Si son identicas no pregunta (y no reemplaza).
+function confirmarReemplazoRelacion(previa, nueva) {
+  const { agregados, quitados } = diferenciasRelacion(previa, nueva);
+  const mismaLiquidacion = Math.abs((previa.liquidacion || 0) - nueva.liquidacion) <= 1;
+  if (!agregados.length && !quitados.length && mismaLiquidacion && (previa.filas || []).length === nueva.filas.length) {
+    return false;
+  }
+  const lista = filas => filas.slice(0, 12).map(f => `   - ${fechaCorta(f.fechaCirugia)} ${f.paciente} (${cop(f.total)})`).join('\n') +
+    (filas.length > 12 ? `\n   … y ${filas.length - 12} más` : '');
+  const diferencia = nueva.liquidacion - (previa.liquidacion || 0);
+  const msg = `Ya hay una ${nombreFactura(idProvisionalRelacion(nueva))}.\n\n` +
+    `Guardada: ${(previa.filas || []).length} filas, liquidación ${cop(previa.liquidacion)} — ${previa.archivo}\n` +
+    `Nueva: ${nueva.filas.length} filas, liquidación ${cop(nueva.liquidacion)} — ${nueva.archivo}\n` +
+    (mismaLiquidacion ? '' : `Diferencia: ${diferencia > 0 ? '+' : '-'}${cop(Math.abs(diferencia))}\n`) +
+    (agregados.length ? `\nAgregados (${agregados.length}):\n${lista(agregados)}\n` : '') +
+    (quitados.length ? `\nQuitados (${quitados.length}):\n${lista(quitados)}\n` : '') +
+    '\n¿Reemplazar la guardada por la nueva?';
+  return confirm(msg);
+}
+
+// Liga a mano una relacion sin factura con una factura JMA ya cargada.
+// Lo normal es que el total de la factura sea igual a la liquidacion; si no, se avisa antes.
+async function ligarRelacionAFactura(idProvisional, factura) {
+  const rel = RELACIONES.get(idProvisional);
+  const f = FACTURAS.get(factura);
+  if (!rel || !f) return;
+  if (RELACIONES.has(factura)) {
+    alert(`La factura ${factura} ya tiene una relación guardada.`);
+    return;
+  }
+  const diferencia = (f.total || 0) - rel.liquidacion;
+  const msg = Math.abs(diferencia) <= 1
+    ? `¿Ligar la ${nombreFactura(idProvisional)} a la factura ${factura}?`
+    : `La factura ${factura} suma ${cop(f.total)} y la relación ${cop(rel.liquidacion)}: ` +
+      `diferencia de ${cop(Math.abs(diferencia))}.\n\nLo normal es que sean iguales; si no, hay que hacer correcciones.\n\n¿Ligarla de todas formas?`;
+  if (!confirm(msg)) return;
+  try {
+    const row = { ...rel, id: factura, updated_at: new Date().toISOString() };
+    await sbUpsert('fp_relaciones', row);
+    RELACIONES.set(factura, row);
+    await borrarRelacionProvisional(rel);
+    mostrarAviso(`Relación ligada a ${factura}.`);
+  } catch (err) {
+    alert('No se pudo ligar la relación: ' + err.message);
+  }
+  await sincronizarCruce();
+}
+
+// Ya con factura JMA, la copia provisional del mismo mes sobra (duplicaria el cruce).
+async function borrarRelacionProvisional(rel) {
+  const provisional = idProvisionalRelacion(rel);
+  if (!provisional || !RELACIONES.has(provisional)) return;
+  await sbRequest('DELETE', `fp_relaciones?id=eq.${encodeURIComponent(provisional)}`);
+  RELACIONES.delete(provisional);
+  CRUCE = null;
+}
+
+// Al cargar la factura cuyo total es igual a la liquidacion, la relacion provisional pasa a su numero JMA.
+// Devuelve true si alguna cambio (quien llama debe rehacer el cruce).
+async function vincularRelacionesSinFactura() {
+  let cambio = false;
+  for (const [id, rel] of [...RELACIONES]) {
+    if (!esSinFactura(id) || !identificarFacturaRelacion(rel, FACTURAS)) continue;
+    await guardarRelacion(rel);
+    // Si la version JMA ya existia y era igual o mas nueva, guardarRelacion no borra la provisional.
+    await borrarRelacionProvisional(rel);
+    cambio = true;
+  }
+  return cambio;
 }
 
 // ===================== CRUCE PACIENTES <-> RELACIONES =====================
@@ -330,7 +452,7 @@ function cruzarRelaciones() {
   const fechas = [...PACIENTES.values()].map(p => p.fecha).sort();
   const desde = fechas[0] || '9999-12-31';
   const sinPaciente = filas.filter((r, idx) => !filasUsadas.has(idx) && (r.fila.fechaCirugia || '') >= desde);
-  CRUCE = { asignados, sinPaciente };
+  CRUCE = { asignados, sinPaciente, atenciones: filas };
   return CRUCE;
 }
 
@@ -393,6 +515,7 @@ function detalleEstado(p, saldadas) {
   if (enRelacion && facturaSaldada) return 'en relación y factura saldada';
   if (enRelacion) return `en relación (${fechaCorta(p.fecha_pago)}${p.lote ? ', lote ' + p.lote : ''})`;
   if (facturaSaldada) return `factura ${p.factura_jma} saldada`;
+  if (esSinFactura(p.factura_jma)) return nombreFactura(p.factura_jma);
   if (p.factura_jma) return `factura ${p.factura_jma}`;
   return '';
 }
@@ -751,8 +874,63 @@ function renderRevisionPacientes() {
     ? sinRel.slice(0, 200).map(p => `<li><b>${fechaCorta(p.fecha)}</b> ${esc(p.nombre)} ${esc(p.apellidos || '')} — ${esc(p.empresa || '')}</li>`).join('')
     : '<li>Todos los pacientes con más de ' + DIAS_ALERTA_SIN_RELACION + ' días aparecen en alguna relación.</li>';
   document.getElementById('pacSinDigitar').innerHTML = sinPaciente.length
-    ? sinPaciente.slice(0, 200).map(r => `<li><b>${esc(fechaCorta(r.fila.fechaCirugia))}</b> ${esc(r.fila.paciente)} — ${esc(r.fila.aseguradora)} <span class="mono">(${esc(r.factura)})</span></li>`).join('')
+    ? sinPaciente.slice(0, 200).map(r => `<li><b>${esc(fechaCorta(r.fila.fechaCirugia))}</b> ${esc(r.fila.paciente)} — ${esc(r.fila.aseguradora)} <span class="mono">(${esc(nombreFactura(r.factura))})</span></li>`).join('')
     : '<li>Ninguno.</li>';
+  renderComparacionRelacion();
+}
+
+// Compara una relacion con los pacientes digitados en su periodo:
+// los que faltan en la relacion y los que la relacion trae de mas.
+function renderComparacionRelacion() {
+  const sel = document.getElementById('pacCompararRel');
+  const rels = [...RELACIONES.values()]
+    .map(rel => ({ rel, ...periodoRelacion(rel) }))
+    .filter(x => x.desde)
+    .sort((a, b) => b.hasta.localeCompare(a.hasta));
+  document.getElementById('pacComparar').hidden = !rels.length;
+  if (!rels.length) return;
+
+  // Por defecto la relacion mas reciente; se conserva la elegida al redibujar.
+  const elegida = rels.find(x => x.rel.id === sel.value) || rels[0];
+  sel.innerHTML = rels.map(x => `<option value="${esc(x.rel.id)}">${esc(nombreFactura(x.rel.id))} · ${esc(x.rel.periodo)}</option>`).join('');
+  sel.value = elegida.rel.id;
+
+  // Ligar a mano: solo para relaciones sin factura, con las facturas que aun no tienen relacion.
+  const ligar = document.getElementById('pacLigar');
+  ligar.hidden = !esSinFactura(elegida.rel.id);
+  if (!ligar.hidden) {
+    const libres = [...FACTURAS.entries()].filter(([num]) => !RELACIONES.has(num))
+      .sort(([a], [b]) => b.localeCompare(a, undefined, { numeric: true }));
+    document.getElementById('pacLigarFactura').innerHTML = libres.length
+      ? libres.map(([num, f]) => {
+        const diferencia = Math.abs((f.total || 0) - elegida.rel.liquidacion);
+        return `<option value="${esc(num)}">${esc(num)} · ${cop(f.total)} · ${diferencia <= 1 ? 'coincide' : 'diferencia ' + cop(diferencia)}</option>`;
+      }).join('')
+      : '<option value="">No hay facturas sin relación</option>';
+    document.getElementById('pacLigarBtn').disabled = !libres.length;
+  }
+
+  const { asignados, atenciones } = cruzarRelaciones();
+  const atencionesConPaciente = new Set(asignados.values());
+  const deLaRelacion = atenciones.filter(a => a.factura === elegida.rel.id);
+  const sobran = deLaRelacion.filter(a => !atencionesConPaciente.has(a))
+    .sort((a, b) => (a.fila.fechaCirugia || '').localeCompare(b.fila.fechaCirugia || ''));
+  const delPeriodo = pacientesOrdenados().reverse().filter(p => p.fecha >= elegida.desde && p.fecha <= elegida.hasta);
+  const faltan = delPeriodo.filter(p => asignados.get(p.id)?.factura !== elegida.rel.id);
+
+  document.getElementById('pacCompararResumen').innerHTML =
+    `La relación trae <b>${deLaRelacion.length}</b> pacientes · Digitados en el periodo: <b>${delPeriodo.length}</b> · ` +
+    `Coinciden: <b>${deLaRelacion.length - sobran.length}</b> · Faltan: <b>${faltan.length}</b> · De más: <b>${sobran.length}</b>`;
+  document.getElementById('pacFaltan').innerHTML = faltan.length
+    ? faltan.map(p => {
+      const otra = asignados.get(p.id);
+      return `<li><b>${fechaCorta(p.fecha)}</b> ${esc(p.nombre)} ${esc(p.apellidos || '')} — ${esc(p.empresa || '')}` +
+        (otra ? ` <span class="mono">(está en ${esc(nombreFactura(otra.factura))})</span>` : '') + '</li>';
+    }).join('')
+    : '<li>Ninguno: todos los pacientes digitados en el periodo están en la relación.</li>';
+  document.getElementById('pacSobran').innerHTML = sobran.length
+    ? sobran.map(a => `<li><b>${esc(fechaCorta(a.fila.fechaCirugia))}</b> ${esc(a.fila.paciente)} — ${esc(a.fila.aseguradora)} <span class="mono">${cop(a.fila.total)}</span></li>`).join('')
+    : '<li>Ninguno: todos los pacientes de la relación están digitados.</li>';
 }
 
 // ===================== EXPORTAR =====================
@@ -764,7 +942,7 @@ function exportarPacientes() {
     fila.UVR = p.uvr ?? '';
     fila.VALOR = valorRelacion(p) ?? '';   // el que reporta la clinica en la relacion
     fila.ESTADO = ESTADO_PACIENTE_LABEL[estadoPaciente(p)];
-    fila.FACTURA = p.factura_jma || '';
+    fila.FACTURA = esSinFactura(p.factura_jma) ? 'SIN FACTURA' : (p.factura_jma || '');
     fila.ADMISION = p.admision || '';
     fila['FECHA PAGO'] = fechaCorta(p.fecha_pago);
     fila.LOTE = p.lote || '';
@@ -872,6 +1050,9 @@ document.getElementById('pacMesAnt').addEventListener('click', () => cambiarMes(
 document.getElementById('pacMesSig').addEventListener('click', () => cambiarMes(1));
 document.getElementById('pacVerTodos').addEventListener('click', verTodosLosMeses);
 ['pacQ', 'pacEstado'].forEach(id => document.getElementById(id).addEventListener('input', renderPacientes));
+document.getElementById('pacCompararRel').addEventListener('change', renderComparacionRelacion);
+document.getElementById('pacLigarBtn').addEventListener('click', () =>
+  ligarRelacionAFactura(document.getElementById('pacCompararRel').value, document.getElementById('pacLigarFactura').value));
 document.getElementById('pacExport').addEventListener('click', exportarPacientes);
 document.getElementById('pacImport').addEventListener('click', () => document.getElementById('pacImportFile').click());
 document.getElementById('pacImportFile').addEventListener('change', async e => {
