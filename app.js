@@ -139,10 +139,15 @@ function parseFacturaText(text, filename) {
   if (/^Comprobante/i.test(filename)) {
     return { skipped: true, archivo: filename, razon: 'No es una factura (comprobante de pago / transferencia)' };
   }
-  let m = text.match(/FACTURA\s+(?:ELECTR[ÓO]NICA\s+DE\s+VENTA|DE\s+VENTA\s+NACIONAL)\s*:\s*(JMA[\s_-]?\d+)/i);
+  // Facturatech reparte el titulo segun la version: "FACTURA ELECTRÓNICA DE VENTA : JMA603",
+  // "FACTURA ELECTRÓNICA DE JMA621" (VENTA: en el renglon siguiente) o "...DE\nSocial:\nJMA611".
+  // Se toma el primer JMA poco despues del titulo. Sin bandera i: en minusculas aparece
+  // "factura electrónica de venta No: ... rango desde JMA618", que no es el numero.
+  let m = text.match(/FACTURA\s+(?:ELECTR[ÓO]NICA\s+DE|DE\s+VENTA\s+NACIONAL)[^]{0,60}?(JMA[\s_-]?\d+)/);
   if (m) {
     const factura = normFactura(m[1]);
-    const fechaM = text.match(/FECHA DE EMISI[ÓO]N[\s\S]*?DIA\s+MES\s+A[ÑN]O\s*\n?\s*(\d{2})\s+(\d{2})\s+(\d{4})/i);
+    // Fecha de emision: el primer "DD MM AAAA" despues de "DIA MES AÑO" (puede venir en otro renglon).
+    const fechaM = text.match(/DIA\s+MES\s+A[ÑN]O[\s\S]*?\b(\d{2})\s+(\d{2})\s+(\d{4})\b/i);
     let fecha = fechaM ? new Date(parseInt(fechaM[3]), parseInt(fechaM[2]) - 1, parseInt(fechaM[1])) : null;
     const totalMatches = [...text.matchAll(/Total:\s*\$?\s*([\d.,]+)/gi)];
     const total = totalMatches.length ? parseCONumber(totalMatches[totalMatches.length - 1][1]) : NaN;
@@ -154,7 +159,8 @@ function parseFacturaText(text, filename) {
     const factura = normFactura(m[1]);
     const fechaM = text.match(/Fecha de Emisi[óo]n:\s*(\d{2})\/(\d{2})\/(\d{4})/i);
     let fecha = fechaM ? new Date(parseInt(fechaM[3]), parseInt(fechaM[2]) - 1, parseInt(fechaM[1])) : null;
-    const totalMatches = [...text.matchAll(/Total factura \(=\)\s*(?:COP\s*\$\s*)?([\d.,]+)/gi)];
+    // El total puede venir como "Total factura (=) COP $ $ 22.672.824,00".
+    const totalMatches = [...text.matchAll(/Total factura \(=\)[\s$]*(?:COP[\s$]*)?([\d.,]+)/gi)];
     const total = totalMatches.length ? parseCONumber(totalMatches[totalMatches.length - 1][1]) : NaN;
     if (!factura || isNaN(total)) return { skipped: true, archivo: filename, razon: 'No se pudo extraer factura/total (formato DIAN genérico)' };
     return { skipped: false, archivo: filename, factura, fecha, total, formato: 'dian-generico' };
