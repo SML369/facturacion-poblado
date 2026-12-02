@@ -325,7 +325,7 @@ async function ligarRelacionAFactura(idProvisional, factura) {
     await sbUpsert('fp_relaciones', row);
     RELACIONES.set(factura, row);
     await borrarRelacionProvisional(rel);
-    mostrarAviso(`Relación ligada a ${factura}.`);
+    COMPARAR_REL = factura;   // la pestaña Comparar sigue mostrando la misma relacion, ya con su numero
   } catch (err) {
     alert('No se pudo ligar la relación: ' + err.message);
   }
@@ -876,61 +876,7 @@ function renderRevisionPacientes() {
   document.getElementById('pacSinDigitar').innerHTML = sinPaciente.length
     ? sinPaciente.slice(0, 200).map(r => `<li><b>${esc(fechaCorta(r.fila.fechaCirugia))}</b> ${esc(r.fila.paciente)} — ${esc(r.fila.aseguradora)} <span class="mono">(${esc(nombreFactura(r.factura))})</span></li>`).join('')
     : '<li>Ninguno.</li>';
-  renderComparacionRelacion();
-}
-
-// Compara una relacion con los pacientes digitados en su periodo:
-// los que faltan en la relacion y los que la relacion trae de mas.
-function renderComparacionRelacion() {
-  const sel = document.getElementById('pacCompararRel');
-  const rels = [...RELACIONES.values()]
-    .map(rel => ({ rel, ...periodoRelacion(rel) }))
-    .filter(x => x.desde)
-    .sort((a, b) => b.hasta.localeCompare(a.hasta));
-  document.getElementById('pacComparar').hidden = !rels.length;
-  if (!rels.length) return;
-
-  // Por defecto la relacion mas reciente; se conserva la elegida al redibujar.
-  const elegida = rels.find(x => x.rel.id === sel.value) || rels[0];
-  sel.innerHTML = rels.map(x => `<option value="${esc(x.rel.id)}">${esc(nombreFactura(x.rel.id))} · ${esc(x.rel.periodo)}</option>`).join('');
-  sel.value = elegida.rel.id;
-
-  // Ligar a mano: solo para relaciones sin factura, con las facturas que aun no tienen relacion.
-  const ligar = document.getElementById('pacLigar');
-  ligar.hidden = !esSinFactura(elegida.rel.id);
-  if (!ligar.hidden) {
-    const libres = [...FACTURAS.entries()].filter(([num]) => !RELACIONES.has(num))
-      .sort(([a], [b]) => b.localeCompare(a, undefined, { numeric: true }));
-    document.getElementById('pacLigarFactura').innerHTML = libres.length
-      ? libres.map(([num, f]) => {
-        const diferencia = Math.abs((f.total || 0) - elegida.rel.liquidacion);
-        return `<option value="${esc(num)}">${esc(num)} · ${cop(f.total)} · ${diferencia <= 1 ? 'coincide' : 'diferencia ' + cop(diferencia)}</option>`;
-      }).join('')
-      : '<option value="">No hay facturas sin relación</option>';
-    document.getElementById('pacLigarBtn').disabled = !libres.length;
-  }
-
-  const { asignados, atenciones } = cruzarRelaciones();
-  const atencionesConPaciente = new Set(asignados.values());
-  const deLaRelacion = atenciones.filter(a => a.factura === elegida.rel.id);
-  const sobran = deLaRelacion.filter(a => !atencionesConPaciente.has(a))
-    .sort((a, b) => (a.fila.fechaCirugia || '').localeCompare(b.fila.fechaCirugia || ''));
-  const delPeriodo = pacientesOrdenados().reverse().filter(p => p.fecha >= elegida.desde && p.fecha <= elegida.hasta);
-  const faltan = delPeriodo.filter(p => asignados.get(p.id)?.factura !== elegida.rel.id);
-
-  document.getElementById('pacCompararResumen').innerHTML =
-    `La relación trae <b>${deLaRelacion.length}</b> pacientes · Digitados en el periodo: <b>${delPeriodo.length}</b> · ` +
-    `Coinciden: <b>${deLaRelacion.length - sobran.length}</b> · Faltan: <b>${faltan.length}</b> · De más: <b>${sobran.length}</b>`;
-  document.getElementById('pacFaltan').innerHTML = faltan.length
-    ? faltan.map(p => {
-      const otra = asignados.get(p.id);
-      return `<li><b>${fechaCorta(p.fecha)}</b> ${esc(p.nombre)} ${esc(p.apellidos || '')} — ${esc(p.empresa || '')}` +
-        (otra ? ` <span class="mono">(está en ${esc(nombreFactura(otra.factura))})</span>` : '') + '</li>';
-    }).join('')
-    : '<li>Ninguno: todos los pacientes digitados en el periodo están en la relación.</li>';
-  document.getElementById('pacSobran').innerHTML = sobran.length
-    ? sobran.map(a => `<li><b>${esc(fechaCorta(a.fila.fechaCirugia))}</b> ${esc(a.fila.paciente)} — ${esc(a.fila.aseguradora)} <span class="mono">${cop(a.fila.total)}</span></li>`).join('')
-    : '<li>Ninguno: todos los pacientes de la relación están digitados.</li>';
+  renderComparar();   // pestaña Comparar (comparar.js)
 }
 
 // ===================== EXPORTAR =====================
@@ -1050,9 +996,6 @@ document.getElementById('pacMesAnt').addEventListener('click', () => cambiarMes(
 document.getElementById('pacMesSig').addEventListener('click', () => cambiarMes(1));
 document.getElementById('pacVerTodos').addEventListener('click', verTodosLosMeses);
 ['pacQ', 'pacEstado'].forEach(id => document.getElementById(id).addEventListener('input', renderPacientes));
-document.getElementById('pacCompararRel').addEventListener('change', renderComparacionRelacion);
-document.getElementById('pacLigarBtn').addEventListener('click', () =>
-  ligarRelacionAFactura(document.getElementById('pacCompararRel').value, document.getElementById('pacLigarFactura').value));
 document.getElementById('pacExport').addEventListener('click', exportarPacientes);
 document.getElementById('pacImport').addEventListener('click', () => document.getElementById('pacImportFile').click());
 document.getElementById('pacImportFile').addEventListener('change', async e => {
